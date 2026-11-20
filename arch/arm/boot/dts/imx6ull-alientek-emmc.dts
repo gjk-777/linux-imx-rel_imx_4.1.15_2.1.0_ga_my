@@ -68,7 +68,7 @@
 			regulator-name = "VSD_3V3";
 			regulator-min-microvolt = <3300000>;
 			regulator-max-microvolt = <3300000>;
-			gpio = <&gpio1 9 GPIO_ACTIVE_HIGH>;
+			//gpio = <&gpio1 9 GPIO_ACTIVE_HIGH>; //作为触摸屏INT引脚
 			enable-active-high;
 		};
 
@@ -351,6 +351,21 @@
 	pinctrl-0 = <&pinctrl_i2c2>;
 	status = "okay";
 
+	//自己的触摸芯片
+	gt9147:gt9147@14
+	{
+		compatible = "goodix,gt9147";
+		reg = <0x14>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pinctrl_tsc_int
+					 &pinctrl_tsc_reset>;
+		interrupt-parent = <&gpio1>;
+		interrupts = <9 0>;
+		interrupt-gpios = <&gpio1 9 GPIO_ACTIVE_LOW>;
+		reset-gpios = <&gpio5 9 GPIO_ACTIVE_LOW>;
+		status = "okay";
+	};
+
 	codec: wm8960@1a {
 		compatible = "wlf,wm8960";
 		reg = <0x1a>;
@@ -379,16 +394,16 @@
 		};
 	};
 };
-
+///普通 IOMUX 控制器。
 &iomuxc {
 	pinctrl-names = "default";
 	pinctrl-0 = <&pinctrl_hog_1>;
 	imx6ul-evk {//添加 imx6ul-evk 子节点；相当于一个配置分组容器，下面放了多个引脚组
 		pinctrl_hog_1: hoggrp-1 {
 			fsl,pins = <
-				MX6UL_PAD_UART1_RTS_B__GPIO1_IO19	0x17059 /* SD1 CD */ //17059属于是电气属性
+				MX6UL_PAD_UART1_RTS_B__GPIO1_IO19	0x17059 /* SD1 CD */ 
 				MX6UL_PAD_GPIO1_IO05__USDHC1_VSELECT	0x17059 /* SD1 VSELECT */
-				MX6UL_PAD_GPIO1_IO09__GPIO1_IO09        0x17059 /* SD1 RESET */
+				/*MX6UL_PAD_GPIO1_IO09__GPIO1_IO09        0x17059作为触摸屏的INT引脚*/ /* SD1 RESET */
 			>;
 		};
 
@@ -423,6 +438,13 @@
          		MX6UL_PAD_UART3_RX_DATA__UART3_DCE_RX       0X1b0b1 
    			>; 
 		}; 
+
+		//创建自己的触控芯片IIC 的 INT
+		pinctrl_tsc_int: tsc_intgrp {
+			fsl,pins = <
+				MX6UL_PAD_GPIO1_IO09__GPIO1_IO09	0X79
+			>;
+		};
 
 		pinctrl_csi1: csi1grp {
 			fsl,pins = <
@@ -499,7 +521,7 @@
 			>;
 		};
 
-		pinctrl_i2c2: i2c2grp {
+		pinctrl_i2c2: i2c2grp {//作为触摸芯片的IIC引脚
 			fsl,pins = <
 				MX6UL_PAD_UART5_TX_DATA__I2C2_SCL 0x4001b8b0
 				MX6UL_PAD_UART5_RX_DATA__I2C2_SDA 0x4001b8b0
@@ -570,15 +592,16 @@
 				MX6UL_PAD_JTAG_TMS__SAI2_MCLK		0x17088
 			>;
 		};
-
+		//6ULL作为电阻触摸屏使用，所以注释
+		/*
 		pinctrl_tsc: tscgrp {
 			fsl,pins = <
-				/*MX6UL_PAD_GPIO1_IO01__GPIO1_IO01	0xb0*/ /*GPIO1_IO01 已用于 AP3216C 中断*/
+				//MX6UL_PAD_GPIO1_IO01__GPIO1_IO01	0xb0 //GPIO1_IO01 已用于 AP3216C 中断
 				MX6UL_PAD_GPIO1_IO02__GPIO1_IO02	0xb0
-				/*MX6UL_PAD_GPIO1_IO03__GPIO1_IO03	0xb0*/
+				//MX6UL_PAD_GPIO1_IO03__GPIO1_IO03	0xb0
 				MX6UL_PAD_GPIO1_IO04__GPIO1_IO04	0xb0
 			>;
-		};
+		};*/
 
 		pinctrl_uart1: uart1grp {
 			fsl,pins = <
@@ -701,11 +724,19 @@
 		};
 	};
 };
-
+///SNVS 域的 IOMUX 控制器。
 &iomuxc_snvs {
 	pinctrl-names = "default_snvs";
         pinctrl-0 = <&pinctrl_hog_2>;
         imx6ul-evk {
+
+		//自己添加的触摸芯片的RST	
+		pinctrl_tsc_reset: tscresetgrp {
+			fsl,pins = <
+				MX6ULL_PAD_SNVS_TAMPER9__GPIO5_IO09	0x10B0
+			>;
+		};
+
 		pinctrl_hog_2: hoggrp-2 {
                         fsl,pins = <
                                 MX6ULL_PAD_SNVS_TAMPER0__GPIO5_IO00      0x80000000
@@ -721,7 +752,7 @@
 		pinctrl_lcdif_reset: lcdifresetgrp {
                         fsl,pins = <
                                 /* used for lcd reset */
-                                MX6ULL_PAD_SNVS_TAMPER9__GPIO5_IO09  0x79
+                                /*MX6ULL_PAD_SNVS_TAMPER9__GPIO5_IO09  0x79*//*官方的LCD复位，未用到并且是触摸屏的reset引脚*/
                         >;
                 };
 
@@ -828,7 +859,7 @@
 
 &tsc {
 	pinctrl-names = "default";
-	pinctrl-0 = <&pinctrl_tsc>;
+	/*pinctrl-0 = <&pinctrl_tsc>;*///不存在这个pinctrl_tsc了，因为注释了
 	/*xnur-gpio = <&gpio1 3 GPIO_ACTIVE_LOW>;*/
 	measure-delay-time = <0xffff>;
 	pre-charge-time = <0xfff>;
