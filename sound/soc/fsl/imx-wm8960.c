@@ -27,18 +27,24 @@
 #include "fsl_sai.h"
 
 struct imx_wm8960_data {
-	struct snd_soc_card card;
-	struct clk *codec_clk;
-	unsigned int clk_frequency;
-	bool is_codec_master;
-	bool is_stream_in_use[2];
-	bool is_stream_opened[2];
-	struct regmap *gpr;
-	unsigned int hp_det[2];
-	u32 asrc_rate;
-	u32 asrc_format;
+	struct snd_soc_card card;   //	ASoC 声卡对象
+	struct clk *codec_clk;		//	WM8960 的外部 MCLK 时钟资源
+	unsigned int clk_frequency;	//	读取到的 MCLK 频率
+	bool is_codec_master;		//	WM8960 是否负责输出 BCLK、LRCLK
+	bool is_stream_in_use[2];	//播放、录音是否已进入硬件参数配置状态
+	bool is_stream_opened[2];	//播放、录音流是否已打开
+	struct regmap *gpr;			//SoC 通用控制寄存器的 regmap
+	unsigned int hp_det[2];		//保存设备树 hp-det = <3 0> 的两个值
+	u32 asrc_rate;				//	ASRC 后端采样率
+	u32 asrc_format;			//ASRC 后端采样格式，例如 S16_LE
 };
 
+
+/*
+耳机、麦克风检测 GPIO 的极性；
+是否为耳麦共用插孔；
+耳机状态的 ALSA 控件；
+声卡、ASRC 等设备指针。*/
 struct imx_priv {
 	enum of_gpio_flags hp_active_low;
 	enum of_gpio_flags mic_active_low;
@@ -51,16 +57,25 @@ struct imx_priv {
 
 static struct imx_priv card_priv;
 
+
+/**
+ * 
+对象	 	 作用
+jack	 	管理一个插孔的状态
+jack_pin	把插孔状态关联到一个 DAPM 音频端点
+jack_gpio	描述如何通过 GPIO 检测插拔
+*/
+
 static struct snd_soc_jack imx_hp_jack;
-static struct snd_soc_jack_pin imx_hp_jack_pin = {
+static struct snd_soc_jack_pin imx_hp_jack_pin = {	//耳机插入状态与 "Headphone Jack" 这个音频端点关联。
 	.pin = "Headphone Jack",
 	.mask = SND_JACK_HEADPHONE,
 };
 static struct snd_soc_jack_gpio imx_hp_jack_gpio = {
 	.name = "headphone detect",
-	.report = SND_JACK_HEADPHONE,
-	.debounce_time = 250,
-	.invert = 0,
+	.report = SND_JACK_HEADPHONE,//上报耳机插入状态
+	.debounce_time = 250,		 //消抖时间为 250 ms
+	.invert = 0,				 //通用 GPIO 检测逻辑不额外取反。
 };
 
 static struct snd_soc_jack imx_mic_jack;
@@ -75,7 +90,7 @@ static struct snd_soc_jack_gpio imx_mic_jack_gpio = {
 	.invert = 0,
 };
 
-static int hp_jack_status_check(void *data)
+static int hp_jack_status_check(void *data)//耳机状态检测
 {
 	struct imx_priv *priv = &card_priv;
 	struct snd_soc_jack *jack = data;
@@ -84,14 +99,14 @@ static int hp_jack_status_check(void *data)
 
 	hp_status = gpio_get_value(imx_hp_jack_gpio.gpio);
 
-	if (hp_status != priv->hp_active_low) {
-		snd_soc_dapm_disable_pin(dapm, "Ext Spk");
+	if (hp_status != priv->hp_active_low) {//检测到插入
+		snd_soc_dapm_disable_pin(dapm, "Ext Spk");//禁用外放断点
 		if (priv->is_headset_jack) {
-			snd_soc_dapm_enable_pin(dapm, "Mic Jack");
-			snd_soc_dapm_disable_pin(dapm, "Main MIC");
+			snd_soc_dapm_enable_pin(dapm, "Mic Jack");//使能外接麦克风
+			snd_soc_dapm_disable_pin(dapm, "Main MIC");//禁用板载麦克风
 		}
-		ret = imx_hp_jack_gpio.report;
-		snd_kctl_jack_report(priv->snd_card, priv->headphone_kctl, 1);
+		ret = imx_hp_jack_gpio.report;				//返回插入状态位
+		snd_kctl_jack_report(priv->snd_card, priv->headphone_kctl, 1);//更新ALSA耳机控件
 	} else {
 		snd_soc_dapm_enable_pin(dapm, "Ext Spk");
 		if (priv->is_headset_jack) {
@@ -105,7 +120,7 @@ static int hp_jack_status_check(void *data)
 	return ret;
 }
 
-static int mic_jack_status_check(void *data)
+static int mic_jack_status_check(void *data)//麦克风状态检测
 {
 	struct imx_priv *priv = &card_priv;
 	struct snd_soc_jack *jack = data;
@@ -125,6 +140,11 @@ static int mic_jack_status_check(void *data)
 	return ret;
 }
 
+//Headphone Jack：耳机
+//Ext Spk       ：外放
+//Mic Jack      ：外接麦克风
+//Main MIC      ：板载麦克风
+//通过设备树 audio-routing，与 WM8960 内部输入输出连接，
 static const struct snd_soc_dapm_widget imx_wm8960_dapm_widgets[] = {
 	SND_SOC_DAPM_HP("Headphone Jack", NULL),
 	SND_SOC_DAPM_SPK("Ext Spk", NULL),
@@ -138,12 +158,12 @@ static int imx_wm8960_jack_init(struct snd_soc_card *card,
 {
 	int ret;
 
-	ret = snd_soc_card_jack_new(card, pin->pin, pin->mask, jack, pin, 1);
+	ret = snd_soc_card_jack_new(card, pin->pin, pin->mask, jack, pin, 1);//创建插孔对象，关联 DAPM 端点
 	if (ret) {
 		return ret;
 	}
 
-	ret = snd_soc_jack_add_gpios(jack, 1, gpio);
+	ret = snd_soc_jack_add_gpios(jack, 1, gpio);//添加 GPIO 插拔检测。
 	if (ret)
 		return ret;
 
@@ -192,18 +212,26 @@ static int imx_hifi_hw_params(struct snd_pcm_substream *substream,
 	struct snd_soc_dai *cpu_dai = rtd->cpu_dai;
 	struct snd_soc_card *card = rtd->card;
 	struct imx_wm8960_data *data = snd_soc_card_get_drvdata(card);
-	bool tx = substream->stream == SNDRV_PCM_STREAM_PLAYBACK;
+	bool tx = substream->stream == SNDRV_PCM_STREAM_PLAYBACK;//PCM流的方向是播放
 	struct device *dev = card->dev;
 	unsigned int sample_rate = params_rate(params);
 	unsigned int pll_out;
 	unsigned int fmt;
 	int ret = 0;
 
-	data->is_stream_in_use[tx] = true;
+	data->is_stream_in_use[tx] = true;//播放访问下标 1，录音访问下标 0
 
 	if (data->is_stream_in_use[!tx])
 		return 0;
 
+		/*
+		标志			含义
+		I2S	使用		 I²S 音频格式
+		NB_NF			位时钟和帧时钟使用正常极性
+		CBM_CFM			Codec 提供位时钟和帧时钟
+		CBS_CFS			Codec 接收位时钟和帧时钟*/
+	//设备树是codec-master;所以走CBM_CFM
+	//WM8960 输出 BCLK、LRCLK SAI2 接收 BCLK、LRCLK
 	if (data->is_codec_master)
 		fmt = SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_NB_NF |
 			SND_SOC_DAIFMT_CBM_CFM;
@@ -224,7 +252,7 @@ static int imx_hifi_hw_params(struct snd_pcm_substream *substream,
 		return ret;
 	}
 
-	if (!data->is_codec_master) {
+	if (!data->is_codec_master) {//如果 CPU 是时钟主机
 		ret = snd_soc_dai_set_tdm_slot(cpu_dai, 0, 0, 2, params_width(params));
 		if (ret) {
 			dev_err(dev, "failed to set cpu dai tdm slot: %d\n", ret);
@@ -237,7 +265,7 @@ static int imx_hifi_hw_params(struct snd_pcm_substream *substream,
 			return ret;
 		}
 		return 0;
-	} else {
+	} else {//如果 WM8960 是时钟主机————当前
 		ret = snd_soc_dai_set_sysclk(cpu_dai, 0, 0, SND_SOC_CLOCK_IN);
 		if (ret) {
 			dev_err(dev, "failed to set cpu sysclk: %d\n", ret);
@@ -245,12 +273,13 @@ static int imx_hifi_hw_params(struct snd_pcm_substream *substream,
 		}
 	}
 
-	data->clk_frequency = clk_get_rate(data->codec_clk);
+	data->clk_frequency = clk_get_rate(data->codec_clk);//读取外部 MCLK 频率
 
-	/* Set codec pll */
-	if (params_width(params) == 24)
+	/* Set codec pll *///计算一个内部时钟目标值
+	//假设采样率是48kHz 计算  48000 × 768 = 36.864 MHz
+	if (params_width(params) == 24)//采样位宽：24bit
 		pll_out = sample_rate * 768;
-	else
+	else////采样位宽：16bit
 		pll_out = sample_rate * 512;
 
 	ret = snd_soc_dai_set_pll(codec_dai, WM8960_SYSCLK_AUTO, 0, data->clk_frequency, pll_out);
@@ -271,8 +300,9 @@ static int imx_hifi_hw_free(struct snd_pcm_substream *substream)
 	struct device *dev = card->dev;
 	int ret;
 
-	data->is_stream_in_use[tx] = false;
+	data->is_stream_in_use[tx] = false;//取消标记
 
+	//WM8960 为主机，并且另一方向也没有使用，就将 WM8960 改为从机
 	if (data->is_codec_master && !data->is_stream_in_use[!tx]) {
 		ret = snd_soc_dai_set_fmt(codec_dai, SND_SOC_DAIFMT_CBS_CFS | SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_NB_NF);
 		if (ret)
@@ -282,7 +312,7 @@ static int imx_hifi_hw_free(struct snd_pcm_substream *substream)
 	return 0;
 }
 
-static u32 imx_wm8960_rates[] = { 8000, 16000, 32000, 48000 };
+static u32 imx_wm8960_rates[] = { 8000, 16000, 32000, 48000 }; //采样率约束
 static struct snd_pcm_hw_constraint_list imx_wm8960_rate_constraints = {
 	.count = ARRAY_SIZE(imx_wm8960_rates),
 	.list = imx_wm8960_rates,
@@ -312,7 +342,7 @@ static int imx_hifi_startup(struct snd_pcm_substream *substream)
 			return ret;
 	}
 
-	ret = clk_prepare_enable(data->codec_clk);
+	ret = clk_prepare_enable(data->codec_clk);//使能 WM8960 的 MCLK。
 	if (ret) {
 		dev_err(card->dev, "Failed to enable MCLK: %d\n", ret);
 		return ret;
@@ -328,19 +358,20 @@ static void imx_hifi_shutdown(struct snd_pcm_substream *substream)
 	struct imx_wm8960_data *data = snd_soc_card_get_drvdata(card);
 	bool tx = substream->stream == SNDRV_PCM_STREAM_PLAYBACK;
 
+//Linux 时钟框架有引用计数；播放、录音都使用 MCLK 时，需要成对管理，避免关闭一个方向就误关另一个方向还在使用的时钟。
 	clk_disable_unprepare(data->codec_clk);
 
 	data->is_stream_opened[tx] = false;
 }
 
 static struct snd_soc_ops imx_hifi_ops = {
-	.hw_params = imx_hifi_hw_params,
-	.hw_free = imx_hifi_hw_free,
-	.startup   = imx_hifi_startup,
-	.shutdown  = imx_hifi_shutdown,
+	.hw_params = imx_hifi_hw_params,	//设置参数
+	.hw_free = imx_hifi_hw_free,		//释放参数
+	.startup   = imx_hifi_startup,		//打开PCM
+	.shutdown  = imx_hifi_shutdown,		//关闭PCM
 };
 
-static int imx_wm8960_late_probe(struct snd_soc_card *card)
+static int imx_wm8960_late_probe(struct snd_soc_card *card)//声卡初始化  → 配置 WM8960 共享帧时钟、耳机检测等
 {
 	struct snd_soc_dai *codec_dai = card->rtd[0].codec_dai;
 	struct snd_soc_codec *codec = codec_dai->codec;
@@ -386,6 +417,13 @@ static int be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 	return 0;
 }
 
+/*
+
+应用程序 → PCM / DMA → SAI2 → WM8960 → 声音输出
+                      └── [0] HiFi ──┘
+应用程序 → ASRC 采样率转换 → SAI2 → WM8960 → 声音输出
+          前端 FE [1]        后端 BE [2]
+ */
 static struct snd_soc_dai_link imx_wm8960_dai[] = {
 	{
 		.name = "HiFi",
@@ -419,7 +457,7 @@ static struct snd_soc_dai_link imx_wm8960_dai[] = {
 
 static int imx_wm8960_probe(struct platform_device *pdev)
 {
-	struct device_node *cpu_np, *codec_np = NULL;
+	struct device_node *cpu_np, *codec_np = NULL;//两个设备节点,I2C和SAI
 	struct platform_device *cpu_pdev;
 	struct imx_priv *priv = &card_priv;
 	struct i2c_client *codec_dev;
@@ -432,28 +470,28 @@ static int imx_wm8960_probe(struct platform_device *pdev)
 
 	priv->pdev = pdev;
 
-	cpu_np = of_parse_phandle(pdev->dev.of_node, "cpu-dai", 0);
+	cpu_np = of_parse_phandle(pdev->dev.of_node, "cpu-dai", 0);//获取sound里的两个节点
 	if (!cpu_np) {
 		dev_err(&pdev->dev, "cpu dai phandle missing or invalid\n");
 		ret = -EINVAL;
 		goto fail;
 	}
 
-	codec_np = of_parse_phandle(pdev->dev.of_node, "audio-codec", 0);
+	codec_np = of_parse_phandle(pdev->dev.of_node, "audio-codec", 0);//获取sound里的两个节点
 	if (!codec_np) {
 		dev_err(&pdev->dev, "phandle missing or invalid\n");
 		ret = -EINVAL;
 		goto fail;
 	}
 
-	cpu_pdev = of_find_device_by_node(cpu_np);
+	cpu_pdev = of_find_device_by_node(cpu_np);//再找到相应设备
 	if (!cpu_pdev) {
 		dev_err(&pdev->dev, "failed to find SAI platform device\n");
 		ret = -EINVAL;
 		goto fail;
 	}
 
-	codec_dev = of_find_i2c_device_by_node(codec_np);
+	codec_dev = of_find_i2c_device_by_node(codec_np);//再找到相应设备
 	if (!codec_dev || !codec_dev->dev.driver) {
 		dev_err(&pdev->dev, "failed to find codec platform device\n");
 		ret = -EINVAL;
@@ -500,14 +538,16 @@ static int imx_wm8960_probe(struct platform_device *pdev)
 	}
 
 	data->card.dai_link = imx_wm8960_dai;
-
+	/* Codec 端 */
 	imx_wm8960_dai[0].codec_of_node	= codec_np;
+	/* CPU 端 */
 	imx_wm8960_dai[0].cpu_dai_name = dev_name(&cpu_pdev->dev);
 	imx_wm8960_dai[0].platform_of_node = cpu_np;
 
+	//asrc-controller = <&asrc>;设备树当中有所以是进入else
 	if (!asrc_pdev) {
-		data->card.num_links = 1;
-	} else {
+		data->card.num_links = 1;//没有找到 ASRC 设备：只注册imx_wm8960_dai [0]
+	} else {					 //找到ASRC设备：注册imx_wm8960_dai [0]、[1]、[2]
 		imx_wm8960_dai[1].cpu_of_node = asrc_np;
 		imx_wm8960_dai[1].platform_of_node = asrc_np;
 		imx_wm8960_dai[2].codec_of_node	= codec_np;
