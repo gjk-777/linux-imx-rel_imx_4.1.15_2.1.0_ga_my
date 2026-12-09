@@ -4601,11 +4601,11 @@ EXPORT_SYMBOL(napi_disable);
 void netif_napi_del(struct napi_struct *napi)
 {
 	list_del_init(&napi->dev_list);
-	napi_free_frags(napi);
+	napi_free_frags(napi);//清理分片接收数据
 
-	kfree_skb_list(napi->gro_list);
+	kfree_skb_list(napi->gro_list);//清理 GRO 链表
 	napi->gro_list = NULL;
-	napi->gro_count = 0;
+	napi->gro_count = 0;//把 NAPI 的临时接收状态恢复为空。
 }
 EXPORT_SYMBOL(netif_napi_del);
 

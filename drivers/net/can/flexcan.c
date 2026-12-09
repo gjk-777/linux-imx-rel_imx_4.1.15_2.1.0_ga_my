@@ -732,7 +732,7 @@ static int flexcan_poll(struct napi_struct *napi, int quota)
 	reg_iflag1 = flexcan_read(&regs->iflag1);
 	while (reg_iflag1 & FLEXCAN_IFLAG_RX_FIFO_AVAILABLE &&
 	       work_done < quota) {
-		work_done += flexcan_read_frame(dev);
+		work_done += flexcan_read_frame(dev);//读取一帧连+，小于quota
 		reg_iflag1 = flexcan_read(&regs->iflag1);
 	}
 
@@ -740,17 +740,17 @@ static int flexcan_poll(struct napi_struct *napi, int quota)
 	if (flexcan_has_and_handle_berr(priv, reg_esr) && work_done < quota)
 		work_done += flexcan_poll_bus_err(dev, reg_esr);
 
-	if (work_done < quota) {
-		napi_complete(napi);
+	if (work_done < quota) {//本轮处理的工作量小于预算时
+		napi_complete(napi);//当前 NAPI 轮询已经完成，下次再调用napi_schedule
 		/* enable IRQs */
-		flexcan_write(FLEXCAN_IFLAG_DEFAULT, &regs->imask1);
-		flexcan_write(priv->reg_ctrl_default, &regs->ctrl);
+		flexcan_write(FLEXCAN_IFLAG_DEFAULT, &regs->imask1);//恢复 RX FIFO、FIFO 溢出和发送完成相关中断。
+		flexcan_write(priv->reg_ctrl_default, &regs->ctrl);//恢复错误状态相关控制位
 	}
 
 	return work_done;
 }
 
-static irqreturn_t flexcan_irq(int irq, void *dev_id)
+static irqreturn_t flexcan_irq(int irq, void *dev_id)//硬件中断处理函数
 {
 	struct net_device *dev = dev_id;
 	struct net_device_stats *stats = &dev->stats;
@@ -758,8 +758,8 @@ static irqreturn_t flexcan_irq(int irq, void *dev_id)
 	struct flexcan_regs __iomem *regs = priv->base;
 	u32 reg_iflag1, reg_esr;
 
-	reg_iflag1 = flexcan_read(&regs->iflag1);
-	reg_esr = flexcan_read(&regs->esr);
+	reg_iflag1 = flexcan_read(&regs->iflag1);//读取中断标志寄存器
+	reg_esr = flexcan_read(&regs->esr);//读取错误状态寄存器
 	/* ACK all bus error and state change IRQ sources */
 	if (reg_esr & FLEXCAN_ESR_ALL_INT)
 		flexcan_write(reg_esr & FLEXCAN_ESR_ALL_INT, &regs->esr);
@@ -768,10 +768,10 @@ static irqreturn_t flexcan_irq(int irq, void *dev_id)
 		flexcan_exit_stop_mode(priv);
 
 	/*
-	 * schedule NAPI in case of:
-	 * - rx IRQ
-	 * - state change IRQ
-	 * - bus error IRQ and bus error reporting is activated
+	 * schedule NAPI in case of://启用NAPI调度
+	 * - rx IRQ					//接收中断
+	 * - state change IRQ		//状态改变中断
+	 * - bus error IRQ and bus error reporting is activated//总线错误中断和总线错误报告已启用
 	 */
 	if ((reg_iflag1 & FLEXCAN_IFLAG_RX_FIFO_AVAILABLE) ||
 	    (reg_esr & FLEXCAN_ESR_ERR_STATE) ||
@@ -782,9 +782,9 @@ static irqreturn_t flexcan_irq(int irq, void *dev_id)
 		 */
 		priv->reg_esr = reg_esr & FLEXCAN_ESR_ERR_BUS;
 		flexcan_write(FLEXCAN_IFLAG_DEFAULT &
-			~FLEXCAN_IFLAG_RX_FIFO_AVAILABLE, &regs->imask1);
+			~FLEXCAN_IFLAG_RX_FIFO_AVAILABLE, &regs->imask1);//调度NAPI前，驱动暂时先关闭接收FIFO中断
 		flexcan_write(priv->reg_ctrl_default & ~FLEXCAN_CTRL_ERR_ALL,
-		       &regs->ctrl);
+		       &regs->ctrl);//关闭错误状态相关中断
 		napi_schedule(&priv->napi);
 	}
 
@@ -1124,11 +1124,11 @@ static int register_flexcandev(struct net_device *dev)
 	struct flexcan_regs __iomem *regs = priv->base;
 	u32 reg, err;
 
-	err = clk_prepare_enable(priv->clk_ipg);
+	err = clk_prepare_enable(priv->clk_ipg);//ipg用于寄存器接口
 	if (err)
 		return err;
 
-	err = clk_prepare_enable(priv->clk_per);
+	err = clk_prepare_enable(priv->clk_per);//per的频率用于计算 CAN 位时序
 	if (err)
 		goto out_disable_ipg;
 
@@ -1245,21 +1245,21 @@ static const struct platform_device_id flexcan_id_table[] = {
 };
 MODULE_DEVICE_TABLE(platform, flexcan_id_table);
 
-static int flexcan_probe(struct platform_device *pdev)
+static int flexcan_probe(struct platform_device *pdev)//`pdev` 对应设备树里的 can@02090000
 {
 	const struct of_device_id *of_id;
 	const struct flexcan_devtype_data *devtype_data;
-	struct net_device *dev;
-	struct flexcan_priv *priv;
-	struct regulator *reg_xceiver;
+	struct net_device *dev;//创建的 Linux CAN 网络设备
+	struct flexcan_priv *priv;//网络设备的私有数据，保存寄存器地址、时钟、NAPI 等
+	struct regulator *reg_xceiver;//电源句柄
 	struct resource *mem;
 	struct clk *clk_ipg = NULL, *clk_per = NULL;
 	void __iomem *base;
 	int err, irq;
-	u32 clock_freq = 0;
-	int wakeup = 1;
+	u32 clock_freq = 0;//计算 CAN 位时序的输入时钟频率，单位 Hz
+	int wakeup = 1;//是否声明设备具备系统唤醒能力，初始为 1
 
-	reg_xceiver = devm_regulator_get(&pdev->dev, "xceiver");
+	reg_xceiver = devm_regulator_get(&pdev->dev, "xceiver");//查xceiver-supply
 	if (PTR_ERR(reg_xceiver) == -EPROBE_DEFER)
 		return -EPROBE_DEFER;
 	else if (IS_ERR(reg_xceiver))
@@ -1270,13 +1270,13 @@ static int flexcan_probe(struct platform_device *pdev)
 						"clock-frequency", &clock_freq);
 
 	if (!clock_freq) {
-		clk_ipg = devm_clk_get(&pdev->dev, "ipg");
+		clk_ipg = devm_clk_get(&pdev->dev, "ipg");//寄存器接口
 		if (IS_ERR(clk_ipg)) {
 			dev_err(&pdev->dev, "no ipg clock defined\n");
 			return PTR_ERR(clk_ipg);
 		}
 
-		clk_per = devm_clk_get(&pdev->dev, "per");
+		clk_per = devm_clk_get(&pdev->dev, "per");//per的频率用于计算 CAN 位时序
 		if (IS_ERR(clk_per)) {
 			dev_err(&pdev->dev, "no per clock defined\n");
 			return PTR_ERR(clk_per);
@@ -1303,13 +1303,13 @@ static int flexcan_probe(struct platform_device *pdev)
 		return -ENODEV;
 	}
 
-	dev = alloc_candev(sizeof(struct flexcan_priv), 1);
+	dev = alloc_candev(sizeof(struct flexcan_priv), 1);//分配一个net_device和驱动私有数据flexcan_priv
 	if (!dev)
 		return -ENOMEM;
 
-	dev->netdev_ops = &flexcan_netdev_ops;
+	dev->netdev_ops = &flexcan_netdev_ops;//挂上回到函数
 	dev->irq = irq;
-	dev->flags |= IFF_ECHO;
+	dev->flags |= IFF_ECHO;//告诉 SocketCAN 由驱动负责本机发送回显
 
 	priv = netdev_priv(dev);
 	priv->can.clock.freq = clock_freq;
@@ -1325,14 +1325,14 @@ static int flexcan_probe(struct platform_device *pdev)
 	priv->pdata = dev_get_platdata(&pdev->dev);
 	priv->devtype_data = devtype_data;
 
-	priv->reg_xceiver = reg_xceiver;
+	priv->reg_xceiver = reg_xceiver;//取的电源存进去
 
 	netif_napi_add(dev, &priv->napi, flexcan_poll, FLEXCAN_NAPI_WEIGHT);
 
 	platform_set_drvdata(pdev, dev);
-	SET_NETDEV_DEV(dev, &pdev->dev);
+	SET_NETDEV_DEV(dev, &pdev->dev);//网络设备自己的通用设备成员 dev->dev 的 parent 设为 &pdev->dev
 
-	err = register_flexcandev(dev);
+	err = register_flexcandev(dev);//检查硬件注册接口
 	if (err) {
 		dev_err(&pdev->dev, "registering netdev failed\n");
 		goto failed_register;

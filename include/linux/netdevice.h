@@ -420,7 +420,7 @@ static inline bool napi_schedule_prep(struct napi_struct *n)
  */
 static inline void napi_schedule(struct napi_struct *n)
 {
-	if (napi_schedule_prep(n))
+	if (napi_schedule_prep(n))//当前没有等待关闭NAPI和当前NAPI没有被安排执行
 		__napi_schedule(n);
 }
 
